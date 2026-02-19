@@ -124,19 +124,32 @@ class Tokenizer:
         return has_data, comments, continues
 
     def _remove_trailing_empty(self, tokens: "list[Token]"):
-        for token in reversed(tokens):
+        # Collect indices of empty non-EOL tokens after the last data token,
+        # then remove them. Avoids O(n) list.remove() per token.
+        to_remove = []
+        for i in range(len(tokens) - 1, -1, -1):
+            token = tokens[i]
             if not token.value and token.type != Token.EOL:
-                tokens.remove(token)
+                to_remove.append(i)
             elif token.type is None:
                 break
+        # Indices are already in descending order from the reverse iteration,
+        # so deleting from highest to lowest preserves correctness.
+        for i in to_remove:
+            del tokens[i]
 
     def _remove_leading_empty(self, tokens: "list[Token]"):
         data_or_continuation = (None, Token.CONTINUATION)
-        for token in list(tokens):
+        # Collect indices of empty tokens before the first data/continuation
+        # token, then remove them. Avoids copy + O(n) list.remove() per token.
+        to_remove = []
+        for i, token in enumerate(tokens):
             if not token.value:
-                tokens.remove(token)
+                to_remove.append(i)
             elif token.type in data_or_continuation:
                 break
+        for i in reversed(to_remove):
+            del tokens[i]
 
     def _ensure_data_after_continuation(self, tokens: "list[Token]"):
         cont = self._find_continuation(tokens)
