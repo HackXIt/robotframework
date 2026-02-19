@@ -17,6 +17,7 @@ from abc import ABC
 from collections.abc import Iterator
 
 from robot.utils import normalize_whitespace
+from robot.variables import is_assign
 
 from .context import (
     FileContext, KeywordContext, LexingContext, SuiteFileContext, TestCaseContext
@@ -35,6 +36,7 @@ from .tokens import StatementTokens, Token
 
 
 class BlockLexer(Lexer, ABC):
+    _dispatch: "tuple|None" = None
 
     def __init__(self, ctx: LexingContext):
         super().__init__(ctx)
@@ -52,6 +54,9 @@ class BlockLexer(Lexer, ABC):
         lexer.input(statement)
 
     def lexer_for(self, statement: StatementTokens) -> Lexer:
+        dispatch = type(self)._dispatch
+        if dispatch is not None:
+            return _dispatch_lexer(dispatch, self.ctx, statement)
         for cls in self.lexer_classes():
             lexer = cls(self.ctx)
             if lexer.handles(statement):
@@ -243,6 +248,15 @@ class KeywordLexer(TestOrKeywordLexer):
         )
 
 
+_BLOCK_HEADER_TYPES = (
+    ForHeaderLexer,
+    IfHeaderLexer,
+    TryHeaderLexer,
+    WhileHeaderLexer,
+    GroupHeaderLexer,
+)
+
+
 class NestedBlockLexer(BlockLexer, ABC):
     ctx: "TestCaseContext|KeywordContext"
 
@@ -256,14 +270,7 @@ class NestedBlockLexer(BlockLexer, ABC):
     def input(self, statement: StatementTokens):
         super().input(statement)
         lexer = self.lexers[-1]
-        block_lexers = (
-            ForHeaderLexer,
-            IfHeaderLexer,
-            TryHeaderLexer,
-            WhileHeaderLexer,
-            GroupHeaderLexer,
-        )
-        if isinstance(lexer, block_lexers):
+        if isinstance(lexer, _BLOCK_HEADER_TYPES):
             self._block_level += 1
         elif isinstance(lexer, EndLexer):
             self._block_level -= 1
@@ -272,7 +279,7 @@ class NestedBlockLexer(BlockLexer, ABC):
 class ForLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        return ForHeaderLexer(self.ctx).handles(statement)
+        return statement[0].value == "FOR"
 
     def lexer_classes(self) -> "tuple[type[Lexer], ...]":
         return (
@@ -295,7 +302,7 @@ class ForLexer(NestedBlockLexer):
 class WhileLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        return WhileHeaderLexer(self.ctx).handles(statement)
+        return statement[0].value == "WHILE"
 
     def lexer_classes(self) -> "tuple[type[Lexer], ...]":
         return (
@@ -318,7 +325,7 @@ class WhileLexer(NestedBlockLexer):
 class TryLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        return TryHeaderLexer(self.ctx).handles(statement)
+        return statement[0].value == "TRY"
 
     def lexer_classes(self) -> "tuple[type[Lexer], ...]":
         return (
@@ -344,7 +351,7 @@ class TryLexer(NestedBlockLexer):
 class GroupLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        return GroupHeaderLexer(self.ctx).handles(statement)
+        return statement[0].value == "GROUP"
 
     def lexer_classes(self) -> "tuple[type[Lexer], ...]":
         return (
@@ -367,7 +374,7 @@ class GroupLexer(NestedBlockLexer):
 class IfLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        return IfHeaderLexer(self.ctx).handles(statement)
+        return statement[0].value == "IF" and len(statement) <= 2
 
     def lexer_classes(self) -> "tuple[type[Lexer], ...]":
         return (
@@ -392,9 +399,7 @@ class IfLexer(NestedBlockLexer):
 class InlineIfLexer(NestedBlockLexer):
 
     def handles(self, statement: StatementTokens) -> bool:
-        if len(statement) <= 2:
-            return False
-        return InlineIfHeaderLexer(self.ctx).handles(statement)
+        return len(statement) > 2 and _is_inline_if(statement)
 
     def accepts_more(self, statement: StatementTokens) -> bool:
         return False
@@ -446,3 +451,276 @@ class InlineIfLexer(NestedBlockLexer):
             else:
                 current.append(token)
         yield current
+
+
+# =====================================================================
+# Dispatch table based lexer resolution
+# =====================================================================
+# BlockLexer.lexer_for() uses per-class dispatch tables for O(1) lookup
+# by the first token's value instead of iterating through lexer_classes()
+# and trial-instantiating each candidate. The lexer_classes() methods are
+# retained as documentation and as fallback for low-frequency paths
+# (section-level lexers) that rely on context-dependent handles() logic.
+
+_VARIABLE_PREFIXES = frozenset("$@%&")
+
+_SYNTAX_ERROR_VALUES = frozenset(
+    {
+        "ELSE",
+        "ELSE IF",
+        "EXCEPT",
+        "FINALLY",
+        "BREAK",
+        "CONTINUE",
+        "RETURN",
+        "END",
+    }
+)
+
+# Mapping from lexer class to the first-token values it handles.
+_LEXER_VALUES: "dict[type[Lexer], tuple[str, ...]]" = {
+    ForHeaderLexer: ("FOR",),
+    ForLexer: ("FOR",),
+    IfHeaderLexer: ("IF",),
+    IfLexer: ("IF",),
+    InlineIfHeaderLexer: ("IF",),
+    ElseIfHeaderLexer: ("ELSE IF",),
+    ElseHeaderLexer: ("ELSE",),
+    TryHeaderLexer: ("TRY",),
+    TryLexer: ("TRY",),
+    ExceptHeaderLexer: ("EXCEPT",),
+    FinallyHeaderLexer: ("FINALLY",),
+    WhileHeaderLexer: ("WHILE",),
+    WhileLexer: ("WHILE",),
+    GroupHeaderLexer: ("GROUP",),
+    GroupLexer: ("GROUP",),
+    EndLexer: ("END",),
+    VarLexer: ("VAR",),
+    ReturnLexer: ("RETURN",),
+    ContinueLexer: ("CONTINUE",),
+    BreakLexer: ("BREAK",),
+}
+
+
+def _is_inline_if(statement: StatementTokens) -> bool:
+    """Check if statement is an inline IF (optional assigns followed by IF)."""
+    for token in statement:
+        if token.value == "IF":
+            return True
+        if not is_assign(
+            token.value, allow_assign_mark=True, allow_nested=True, allow_items=True
+        ):
+            return False
+    return False
+
+
+def _build_dispatch(
+    lexer_classes: "tuple[type[Lexer], ...]",
+) -> "tuple[dict[str, type[Lexer]], type[Lexer]|None, type[Lexer]|None, type[Lexer]|None, type[Lexer]|None]":
+    """Build a dispatch table from a ``lexer_classes`` tuple.
+
+    Returns ``(value_map, setting_cls, default_cls, inline_if_cls, if_cls)``.
+    """
+    value_map: "dict[str, type[Lexer]]" = {}
+    setting_cls = None
+    default_cls = None
+    inline_if_cls = None
+    if_cls = None
+    for cls in lexer_classes:
+        if cls in (TestCaseSettingLexer, KeywordSettingLexer):
+            setting_cls = cls
+        elif cls is KeywordCallLexer:
+            default_cls = cls
+        elif cls is InlineIfLexer:
+            inline_if_cls = cls
+        elif cls is SyntaxErrorLexer:
+            for value in _SYNTAX_ERROR_VALUES:
+                value_map.setdefault(value, cls)
+        else:
+            values = _LEXER_VALUES.get(cls, ())
+            for value in values:
+                if value == "IF":
+                    if_cls = cls
+                value_map.setdefault(value, cls)
+    return value_map, setting_cls, default_cls, inline_if_cls, if_cls
+
+
+def _dispatch_lexer(
+    dispatch: "tuple[dict[str, type[Lexer]], type[Lexer]|None, type[Lexer]|None, type[Lexer]|None, type[Lexer]|None]",
+    ctx: LexingContext,
+    statement: StatementTokens,
+) -> Lexer:
+    """Resolve the correct lexer for *statement* using a dispatch table."""
+    value_map, setting_cls, default_cls, inline_if_cls, if_cls = dispatch
+    value = statement[0].value
+    # Settings: [Template], [Tags], etc.
+    if setting_cls is not None and value[:1] == "[" and value[-1:] == "]":
+        return setting_cls(ctx)
+    # Exact value lookup.
+    cls = value_map.get(value)
+    if cls is not None:
+        # IF needs disambiguation between block IF and inline IF.
+        if value == "IF" and inline_if_cls is not None:
+            if len(statement) <= 2:
+                return if_cls(ctx)
+            return inline_if_cls(ctx)
+        return cls(ctx)
+    # "ELSE IF" with extra whitespace (e.g. "ELSE  IF").
+    if len(value) > 4 and value[:4] == "ELSE":
+        cls = value_map.get(normalize_whitespace(value))
+        if cls is not None:
+            return cls(ctx)
+    # Inline IF with assign prefix: ``${var}=    IF    ${cond}    Keyword``.
+    if (
+        len(statement) > 2
+        and value[:1] in _VARIABLE_PREFIXES
+        and _is_inline_if(statement)
+    ):
+        if inline_if_cls is not None:
+            return inline_if_cls(ctx)
+        # Inside InlineIfLexer sub-parts, assigns before IF are handled
+        # by InlineIfHeaderLexer which is registered under "IF".
+        if_handler = value_map.get("IF")
+        if if_handler is not None:
+            return if_handler(ctx)
+    # Default: KeywordCallLexer (catch-all).
+    if default_cls is not None:
+        return default_cls(ctx)
+    raise TypeError(f"No lexer available for statement {statement}.")
+
+
+# Build dispatch tables for the high-frequency lexer classes.
+# Section-level lexers (FileLexer, SectionLexer subclasses) are excluded
+# because their handles() methods depend on context and language settings.
+TestCaseLexer._dispatch = _build_dispatch(
+    (
+        TestCaseSettingLexer,
+        ForLexer,
+        InlineIfLexer,
+        IfLexer,
+        TryLexer,
+        WhileLexer,
+        GroupLexer,
+        VarLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+KeywordLexer._dispatch = _build_dispatch(
+    (
+        KeywordSettingLexer,
+        ForLexer,
+        InlineIfLexer,
+        IfLexer,
+        TryLexer,
+        WhileLexer,
+        GroupLexer,
+        VarLexer,
+        ReturnLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+ForLexer._dispatch = _build_dispatch(
+    (
+        ForHeaderLexer,
+        InlineIfLexer,
+        IfLexer,
+        TryLexer,
+        WhileLexer,
+        EndLexer,
+        GroupLexer,
+        VarLexer,
+        ReturnLexer,
+        ContinueLexer,
+        BreakLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+WhileLexer._dispatch = _build_dispatch(
+    (
+        WhileHeaderLexer,
+        ForLexer,
+        InlineIfLexer,
+        IfLexer,
+        TryLexer,
+        EndLexer,
+        GroupLexer,
+        VarLexer,
+        ReturnLexer,
+        ContinueLexer,
+        BreakLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+TryLexer._dispatch = _build_dispatch(
+    (
+        TryHeaderLexer,
+        ExceptHeaderLexer,
+        ElseHeaderLexer,
+        FinallyHeaderLexer,
+        ForLexer,
+        InlineIfLexer,
+        IfLexer,
+        WhileLexer,
+        EndLexer,
+        VarLexer,
+        GroupLexer,
+        ReturnLexer,
+        BreakLexer,
+        ContinueLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+GroupLexer._dispatch = _build_dispatch(
+    (
+        GroupHeaderLexer,
+        InlineIfLexer,
+        IfLexer,
+        ForLexer,
+        TryLexer,
+        WhileLexer,
+        EndLexer,
+        VarLexer,
+        ReturnLexer,
+        ContinueLexer,
+        BreakLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+IfLexer._dispatch = _build_dispatch(
+    (
+        InlineIfLexer,
+        IfHeaderLexer,
+        ElseIfHeaderLexer,
+        ElseHeaderLexer,
+        ForLexer,
+        TryLexer,
+        WhileLexer,
+        EndLexer,
+        VarLexer,
+        GroupLexer,
+        ReturnLexer,
+        ContinueLexer,
+        BreakLexer,
+        SyntaxErrorLexer,
+        KeywordCallLexer,
+    )
+)
+InlineIfLexer._dispatch = _build_dispatch(
+    (
+        InlineIfHeaderLexer,
+        ElseIfHeaderLexer,
+        ElseHeaderLexer,
+        VarLexer,
+        GroupLexer,
+        ReturnLexer,
+        ContinueLexer,
+        BreakLexer,
+        KeywordCallLexer,
+    )
+)
