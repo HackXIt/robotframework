@@ -35,25 +35,42 @@ Errors = Sequence[str]
 
 
 class Container(Node, ABC):
+    # Sentinel to distinguish "not yet computed" from "computed as None".
+    _NOT_COMPUTED = object()
+
+    def __init__(self):
+        super().__init__()
+        self._first_statement = self._NOT_COMPUTED
+        self._last_statement = self._NOT_COMPUTED
+
+    def _get_first_statement(self) -> "Statement|None":
+        if self._first_statement is self._NOT_COMPUTED:
+            self._first_statement = FirstStatementFinder.find_from(self)
+        return self._first_statement
+
+    def _get_last_statement(self) -> "Statement|None":
+        if self._last_statement is self._NOT_COMPUTED:
+            self._last_statement = LastStatementFinder.find_from(self)
+        return self._last_statement
 
     @property
     def lineno(self) -> int:
-        statement = FirstStatementFinder.find_from(self)
+        statement = self._get_first_statement()
         return statement.lineno if statement else -1
 
     @property
     def col_offset(self) -> int:
-        statement = FirstStatementFinder.find_from(self)
+        statement = self._get_first_statement()
         return statement.col_offset if statement else -1
 
     @property
     def end_lineno(self) -> int:
-        statement = LastStatementFinder.find_from(self)
+        statement = self._get_last_statement()
         return statement.end_lineno if statement else -1
 
     @property
     def end_col_offset(self) -> int:
-        statement = LastStatementFinder.find_from(self)
+        statement = self._get_last_statement()
         return statement.end_col_offset if statement else -1
 
     def validate_model(self):
@@ -103,6 +120,7 @@ class Block(Container, ABC):
         body: Body = (),
         errors: Errors = (),
     ):
+        super().__init__()
         self.header = header
         self.body = list(body)
         self.errors = tuple(errors)
