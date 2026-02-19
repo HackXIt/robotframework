@@ -97,7 +97,13 @@ class Statement(Node, ABC):
         instance of it directly.
         """
         handlers = cls.statement_handlers
-        for token in tokens:
+        # Fast path: the first token determines the type in >90% of cases.
+        if tokens:
+            first_type = tokens[0].type
+            if first_type in handlers:
+                return handlers[first_type](tokens)
+        # Slow path: scan remaining tokens (e.g. inline IF with assigns).
+        for token in tokens[1:]:
             if token.type in handlers:
                 return handlers[token.type](tokens)
         if any(token.type == Token.ASSIGN for token in tokens):
