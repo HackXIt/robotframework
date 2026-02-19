@@ -29,6 +29,7 @@ def get_model(
     data_only: bool = False,
     curdir: "str|None" = None,
     lang: LanguagesLike = None,
+    validate: bool = True,
 ) -> File:
     """Parses the given source into a model represented as an AST.
 
@@ -53,11 +54,14 @@ def get_model(
         an initialized :class:`~robot.conf.languages.Language` subclass,
         a list containing such strings or instances, or a
         :class:`~robot.conf.languages.Languages` instance.
+    :param validate: When ``True`` (default), validates the model after parsing.
+        Third-party tools that perform their own validation can set this to
+        ``False`` to skip the built-in validation pass.
 
     Use :func:`get_resource_model` or :func:`get_init_model` when parsing
     resource or suite initialization files, respectively.
     """
-    return _get_model(get_tokens, source, data_only, curdir, lang)
+    return _get_model(get_tokens, source, data_only, curdir, lang, validate)
 
 
 def get_resource_model(
@@ -65,13 +69,14 @@ def get_resource_model(
     data_only: bool = False,
     curdir: "str|None" = None,
     lang: LanguagesLike = None,
+    validate: bool = True,
 ) -> File:
     """Parses the given source into a resource file model.
 
     Same as :func:`get_model` otherwise, but the source is considered to be
     a resource file. This affects, for example, what settings are valid.
     """
-    return _get_model(get_resource_tokens, source, data_only, curdir, lang)
+    return _get_model(get_resource_tokens, source, data_only, curdir, lang, validate)
 
 
 def get_init_model(
@@ -79,6 +84,7 @@ def get_init_model(
     data_only: bool = False,
     curdir: "str|None" = None,
     lang: LanguagesLike = None,
+    validate: bool = True,
 ) -> File:
     """Parses the given source into an init file model.
 
@@ -86,7 +92,7 @@ def get_init_model(
     a suite initialization file. This affects, for example, what settings are
     valid.
     """
-    return _get_model(get_init_tokens, source, data_only, curdir, lang)
+    return _get_model(get_init_tokens, source, data_only, curdir, lang, validate)
 
 
 def _get_model(
@@ -95,12 +101,14 @@ def _get_model(
     data_only: bool,
     curdir: "str|None",
     lang: LanguagesLike,
+    validate: bool = True,
 ):
     tokens = token_getter(source, data_only, lang=lang)
     statements = _tokens_to_statements(tokens, curdir)
     model = _statements_to_model(statements, source)
     ConfigParser.parse(model)
-    model.validate_model()
+    if validate:
+        model.validate_model()
     return model
 
 

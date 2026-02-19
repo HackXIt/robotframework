@@ -190,6 +190,39 @@ class TestGetModel(unittest.TestCase):
         assert_model(model, EXPECTED)
 
 
+class TestValidateParameter(unittest.TestCase):
+    invalid_data = """\
+*** Test Cases ***
+Example
+    IF    True
+        Log    Hello
+"""
+
+    def test_validate_true_is_default(self):
+        model = get_model(self.invalid_data)
+        if_block = model.sections[0].body[0].body[0]
+        assert "IF must have closing END." in if_block.errors
+
+    def test_validate_false_skips_validation(self):
+        model = get_model(self.invalid_data, validate=False)
+        if_block = model.sections[0].body[0].body[0]
+        assert if_block.errors == ()
+
+    def test_validate_false_model_is_still_usable(self):
+        model = get_model(self.invalid_data, validate=False)
+        assert len(model.sections) == 1
+        tc = model.sections[0].body[0]
+        assert tc.name == "Example"
+
+    def test_validate_false_with_resource_model(self):
+        data = """\
+*** Variables ***
+${VAR}    value
+"""
+        model = get_resource_model(data, validate=False)
+        assert len(model.sections) == 1
+
+
 class TestSaveModel(unittest.TestCase):
     different_path = PATH.parent / "different.robot"
 
@@ -2762,14 +2795,12 @@ class TestModelVisitors(unittest.TestCase):
             def visit_Statement(self, node):
                 raise RuntimeError("Should not be executed.")
 
-        model = get_model(
-            """\
+        model = get_model("""\
 *** Test Cases ***
 Example
     [Tags]    to be removed
 Remove
-"""
-        )
+""")
         Transformer().visit(model)
         expected = File(
             sections=[
@@ -2824,14 +2855,12 @@ Remove
                         token.value = token.value.upper()
                 return node
 
-        model = get_model(
-            """\
+        model = get_model("""\
 *** Test Cases ***
 Example
     [Tags]    to be removed
     To be removed
-"""
-        )
+""")
         Transformer().visit(model)
         expected = File(
             sections=[
@@ -2895,8 +2924,7 @@ Example
 class TestLanguageConfig(unittest.TestCase):
 
     def test_config(self):
-        model = get_model(
-            """\
+        model = get_model("""\
 language: fi
 ignored
 language: bad
@@ -2904,8 +2932,7 @@ language: b    a    d
 LANGUAGE:GER    MAN    # OK!
 *** Einstellungen ***
 Dokumentaatio    DE header w/ FI setting
-"""
-        )
+""")
         expected = File(
             languages=("fi", "de"),
             sections=[
