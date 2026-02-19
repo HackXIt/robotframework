@@ -167,6 +167,26 @@ class Token:
         "_add_eos_before",
         "_add_eos_after",
     )
+    _VALUE_DEFAULTS = {
+        "IF": "IF",
+        "INLINE IF": "IF",
+        "ELSE IF": "ELSE IF",
+        "ELSE": "ELSE",
+        "FOR": "FOR",
+        "WHILE": "WHILE",
+        "TRY": "TRY",
+        "EXCEPT": "EXCEPT",
+        "FINALLY": "FINALLY",
+        "END": "END",
+        "VAR": "VAR",
+        "CONTINUE": "CONTINUE",
+        "BREAK": "BREAK",
+        "RETURN STATEMENT": "RETURN",
+        "CONTINUATION": "...",
+        "EOL": "\n",
+        "AS": "AS",
+        "GROUP": "GROUP",
+    }
 
     def __init__(
         self,
@@ -177,30 +197,7 @@ class Token:
         error: "str|None" = None,
     ):
         self.type = type
-        if value is None:
-            defaults = {
-                Token.IF: "IF",
-                Token.INLINE_IF: "IF",
-                Token.ELSE_IF: "ELSE IF",
-                Token.ELSE: "ELSE",
-                Token.FOR: "FOR",
-                Token.WHILE: "WHILE",
-                Token.TRY: "TRY",
-                Token.EXCEPT: "EXCEPT",
-                Token.FINALLY: "FINALLY",
-                Token.END: "END",
-                Token.VAR: "VAR",
-                Token.CONTINUE: "CONTINUE",
-                Token.BREAK: "BREAK",
-                Token.RETURN_STATEMENT: "RETURN",
-                Token.CONTINUATION: "...",
-                Token.EOL: "\n",
-                Token.WITH_NAME: "AS",
-                Token.AS: "AS",
-                Token.GROUP: "GROUP",
-            }
-            value = defaults.get(type, "")
-        self.value = value
+        self.value = value if value is not None else self._VALUE_DEFAULTS.get(type, "")
         self.lineno = lineno
         self.col_offset = col_offset
         self.error = error
